@@ -1,9 +1,10 @@
 using UnityEngine;
+using UnityEngine.Serialization;
 using Unity.MLAgents;
 using Unity.MLAgents.Actuators;
 using Unity.MLAgents.Sensors;
 
-// STAGE A: drive to a single target pad in an empty arena.
+// STAGE B: drive to the pickup pad, collect the package, then deliver it to the drop-off pad.
 //
 // How ML-Agents uses this class (the RL loop):
 //   OnEpisodeBegin       -> reset the world (start of an episode)
@@ -15,7 +16,11 @@ using Unity.MLAgents.Sensors;
 public class DeliveryAgent : Agent
 {
     [Header("Scene references (drag these in)")]
-    [SerializeField] Transform target;        // the PickupPad
+    [FormerlySerializedAs("target")]          // keeps the PickupPad you already dragged in for stage A
+    [SerializeField] Transform pickupPad;
+    [SerializeField] Transform dropoffPad;
+    [SerializeField] Transform package;       // the package cube (no collider)
+    [SerializeField] Transform carryPoint;    // empty child of Agent where the package sits when carried
 
     [Header("Movement")]
     [SerializeField] float moveForce = 15f;   // acceleration from full throttle
@@ -24,52 +29,90 @@ public class DeliveryAgent : Agent
     [SerializeField] float brakeStrength = 4f;
     [SerializeField] float lateralGrip = 8f;  // "tyre grip": how fast sideways sliding is cancelled
 
-    [Header("Arena")]
-    [SerializeField] float spawnRange = 8f;   // random positions are picked in -8..8 (arena is 20x20)
-    [SerializeField] float minSpawnDistance = 4f;
+    [Header("Arena (local coordinates, arena is 20x20)")]
+    [SerializeField] float spawnRange = 8f;           // agent spawns anywhere in -8..8
+    [SerializeField] float minSpawnDistance = 4f;     // agent never spawns this close to a pad
+    // Pickup zone = top-left quarter, drop-off zone = bottom-right quarter.
+    // In stage C the barriers go between them, so the direct route is always blocked.
+    [SerializeField] Vector2 pickupZoneX = new Vector2(-8f, -3f);
+    [SerializeField] Vector2 pickupZoneZ = new Vector2(3f, 8f);
+    [SerializeField] Vector2 dropoffZoneX = new Vector2(3f, 8f);
+    [SerializeField] Vector2 dropoffZoneZ = new Vector2(-8f, -3f);
 
     [Header("Rewards")]
-    [SerializeField] float reachReward = 1f;
+    [FormerlySerializedAs("reachReward")]
+    [SerializeField] float pickupReward = 1f;
+    [SerializeField] float deliveryReward = 2f;
     [SerializeField] float wallPenalty = -0.05f;
-    [SerializeField] float shapingScale = 0.1f;
+    [SerializeField] float shapingScale = 1f;
 
     Rigidbody rb;
-    float arenaDiagonal;   // longest possible distance, used to scale distances to 0..1
+    Transform arenaRoot;     // the Arena this agent belongs to (its parent)
+    float arenaDiagonal;     // longest possible distance, used to scale distances to 0..1
     float previousDistance;
+
+    // Episode state
+    bool hasPackage;
+    bool delivered;
+    int collisions;
+    int stepsToDeliver;
+    bool episodeToReport;    // false before the very first episode
+
+    // The current target: pickup pad until we carry the package, then the drop-off pad.
+    Transform CurrentTarget => hasPackage ? dropoffPad : pickupPad;
 
     // Called once when the agent is created (like Start).
     public override void Initialize()
     {
         rb = GetComponent<Rigidbody>();
+        arenaRoot = transform.parent;
         arenaDiagonal = Mathf.Sqrt(2f) * 20f;
     }
 
-    // Called at the start of every episode: put everything in a fresh random state.
+    // Called at the start of every episode: report the last episode, then reset everything.
     public override void OnEpisodeBegin()
     {
+        ReportLastEpisode();
+
+        // Reset episode state.
+        hasPackage = false;
+        delivered = false;
+        collisions = 0;
+        stepsToDeliver = 0;
+
         // Stop all movement left over from the previous episode.
         rb.linearVelocity = Vector3.zero;
         rb.angularVelocity = Vector3.zero;
 
-        // Random start position and heading for the agent.
-        // localPosition = position relative to the Arena, so every arena copy works on its own.
-        transform.localPosition = new Vector3(RandomCoord(), 0.5f, RandomCoord());
-        transform.localRotation = Quaternion.Euler(0f, Random.Range(0f, 360f), 0f);
+        // Random pad positions inside their zones (localPosition = relative to the Arena).
+        pickupPad.localPosition = new Vector3(
+            Random.Range(pickupZoneX.x, pickupZoneX.y), pickupPad.localPosition.y,
+            Random.Range(pickupZoneZ.x, pickupZoneZ.y));
+        dropoffPad.localPosition = new Vector3(
+            Random.Range(dropoffZoneX.x, dropoffZoneX.y), dropoffPad.localPosition.y,
+            Random.Range(dropoffZoneZ.x, dropoffZoneZ.y));
 
-        // Random target position, not too close to the agent.
-        Vector3 targetPos;
+        // Put the package back on the pickup pad.
+        package.SetParent(arenaRoot, false);
+        package.localPosition = pickupPad.localPosition + Vector3.up * 0.35f;
+        package.localRotation = Quaternion.identity;
+
+        // Random agent start, not on top of either pad (that would trigger them instantly).
+        Vector3 start;
         int tries = 0;
         do
         {
-            targetPos = new Vector3(RandomCoord(), target.localPosition.y, RandomCoord());
+            start = new Vector3(RandomCoord(), 0.5f, RandomCoord());
             tries++;
-        } while (Vector3.Distance(Flat(targetPos), Flat(transform.localPosition)) < minSpawnDistance && tries < 20);
-        target.localPosition = targetPos;
+        } while ((FlatDistance(start, pickupPad.localPosition) < minSpawnDistance ||
+                  FlatDistance(start, dropoffPad.localPosition) < minSpawnDistance) && tries < 50);
+        transform.localPosition = start;
+        transform.localRotation = Quaternion.Euler(0f, Random.Range(0f, 360f), 0f);
 
         previousDistance = DistanceToTarget();
     }
 
-    // What the agent "sees" each decision. Space Size in Behavior Parameters must equal the count (5).
+    // What the agent "sees" each decision. Space Size in Behavior Parameters must equal the count (7).
     // Everything is relative to the agent ("in front of me / to my left"), not world coordinates,
     // which makes the skill transfer to any position, heading or arena copy.
     public override void CollectObservations(VectorSensor sensor)
@@ -79,15 +122,21 @@ public class DeliveryAgent : Agent
         sensor.AddObservation(localVelocity.x / maxSpeed);
         sensor.AddObservation(localVelocity.z / maxSpeed);
 
-        // 3-4: direction to the target in my own frame (unit vector, so already -1..1)
-        Vector3 toTarget = target.position - transform.position;
+        // 3-4: direction to the CURRENT target in my own frame (unit vector, so already -1..1)
+        Vector3 toTarget = CurrentTarget.position - transform.position;
         toTarget.y = 0f;
         Vector3 localDirection = transform.InverseTransformDirection(toTarget.normalized);
         sensor.AddObservation(localDirection.x);
         sensor.AddObservation(localDirection.z);
 
-        // 5: how far away the target is, scaled to 0..1
+        // 5: how far away the current target is, scaled to 0..1
         sensor.AddObservation(DistanceToTarget() / arenaDiagonal);
+
+        // 6: am I carrying the package? (tells the network which "phase" it is in)
+        sensor.AddObservation(hasPackage ? 1f : 0f);
+
+        // 7: current speed, scaled to 0..1
+        sensor.AddObservation(new Vector3(rb.linearVelocity.x, 0f, rb.linearVelocity.z).magnitude / maxSpeed);
     }
 
     // Called every physics step with the network's (or your keyboard's) action.
@@ -121,7 +170,7 @@ public class DeliveryAgent : Agent
         // Small time penalty every step -> "finish quickly". Adds up to -1 at timeout.
         if (MaxStep > 0) AddReward(-1f / MaxStep);
 
-        // Progress shaping: tiny reward for getting closer, tiny penalty for moving away.
+        // Progress shaping towards the current target.
         float distance = DistanceToTarget();
         AddReward(shapingScale * (previousDistance - distance) / arenaDiagonal);
         previousDistance = distance;
@@ -144,12 +193,29 @@ public class DeliveryAgent : Agent
         a[2] = Input.GetKey(KeyCode.Space) ? 1f : -1f;
     }
 
-    // Reached the target pad (it is a trigger collider tagged "Pickup").
     void OnTriggerEnter(Collider other)
     {
-        if (other.CompareTag("Pickup"))
+        // Pickup: only counts if we don't already have the package.
+        if (!hasPackage && other.CompareTag("Pickup"))
         {
-            AddReward(reachReward);
+            hasPackage = true;
+            AddReward(pickupReward);
+
+            // Attach the package to the robot.
+            package.SetParent(carryPoint, false);
+            package.localPosition = Vector3.zero;
+            package.localRotation = Quaternion.identity;
+
+            // The target just changed, so restart the shaping from the new distance
+            // (otherwise the jump in distance would look like a big penalty).
+            previousDistance = DistanceToTarget();
+        }
+        // Delivery: only counts while carrying the package.
+        else if (hasPackage && other.CompareTag("Dropoff"))
+        {
+            delivered = true;
+            stepsToDeliver = StepCount;
+            AddReward(deliveryReward);
             EndEpisode();
         }
     }
@@ -159,14 +225,30 @@ public class DeliveryAgent : Agent
     {
         if (collision.collider.CompareTag("Walls"))
         {
+            collisions++;
             AddReward(wallPenalty);
         }
+    }
+
+    // Sends custom numbers to TensorBoard (they appear under "Delivery/...").
+    // Called at the start of each episode for the one that just ended, so timeouts are counted too.
+    void ReportLastEpisode()
+    {
+        if (episodeToReport)
+        {
+            var stats = Academy.Instance.StatsRecorder;
+            stats.Add("Delivery/Success", delivered ? 1f : 0f);
+            stats.Add("Delivery/PickedUp", hasPackage || delivered ? 1f : 0f);
+            stats.Add("Delivery/Collisions", collisions);
+            if (delivered) stats.Add("Delivery/StepsToDeliver", stepsToDeliver);
+        }
+        episodeToReport = true;
     }
 
     // ---- helpers ----
     float RandomCoord() => Random.Range(-spawnRange, spawnRange);
 
-    static Vector3 Flat(Vector3 v) => new Vector3(v.x, 0f, v.z);
+    static float FlatDistance(Vector3 a, Vector3 b) => Vector2.Distance(new Vector2(a.x, a.z), new Vector2(b.x, b.z));
 
-    float DistanceToTarget() => Vector3.Distance(Flat(transform.position), Flat(target.position));
+    float DistanceToTarget() => FlatDistance(transform.position, CurrentTarget.position);
 }
