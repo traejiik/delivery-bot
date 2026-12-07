@@ -1001,7 +1001,7 @@ MonoBehaviour:
   m_Model: {fileID: 0}
   m_InferenceDevice: 0
   m_BehaviorType: 1
-  m_BehaviorName: Delivery Bot
+  m_BehaviorName: DeliveryBot
   TeamId: 0
   m_UseChildSensors: 1
   m_UseChildActuators: 1

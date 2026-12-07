@@ -444,6 +444,10 @@ PrefabInstance:
       propertyPath: m_Name
       value: Arena
       objectReference: {fileID: 0}
+    - target: {fileID: 7015742209346928991, guid: 388d73afa2ca04733afde67f92924730, type: 3}
+      propertyPath: m_BehaviorType
+      value: 0
+      objectReference: {fileID: 0}
     - target: {fileID: 8992406602777412151, guid: 388d73afa2ca04733afde67f92924730, type: 3}
       propertyPath: m_LocalPosition.x
       value: 0
