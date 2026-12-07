@@ -19,10 +19,10 @@ behaviors:
       extrinsic:
         gamma: 0.99
         strength: 1.0
-    max_steps: 500000 # adjust after the pilot run
+    max_steps: 1500000 # adjust after the pilot run
     time_horizon: 128
-    summary_freq: 20000 # one success-rate point per 20k steps
-    checkpoint_interval: 200000
+    summary_freq: 10000 # one success-rate point per 20k steps
+    checkpoint_interval: 250000
     keep_checkpoints: 5
 torch_settings:
   device: cpu
