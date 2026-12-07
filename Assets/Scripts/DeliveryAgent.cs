@@ -28,6 +28,10 @@ public class DeliveryAgent : Agent
     [SerializeField] float maxSpeed = 6f;     // speed cap (also used to normalise observations)
     [SerializeField] float brakeStrength = 4f;
     [SerializeField] float lateralGrip = 8f;  // "tyre grip": how fast sideways sliding is cancelled
+    // Like a real car, reverse is weak and slow, so driving nose-first is always the faster way.
+    // (With full-power reverse the agent learned to drive backwards: on a sphere both ways are equal.)
+    [SerializeField] float reverseForceFactor = 0.4f; // reverse throttle = 40% of forward force
+    [SerializeField] float maxReverseSpeed = 2f;
 
     [Header("Arena (local coordinates, arena is 20x20)")]
     [SerializeField] float spawnRange = 8f;           // agent spawns anywhere in -8..8
@@ -154,7 +158,9 @@ public class DeliveryAgent : Agent
         rb.MoveRotation(rb.rotation * Quaternion.Euler(0f, steer * turnSpeed * dt, 0f));
 
         // Throttle: push along the direction the nose points.
-        rb.AddForce(transform.forward * throttle * moveForce, ForceMode.Acceleration);
+        // Reverse (throttle < 0) only gets a fraction of the force.
+        float force = throttle >= 0f ? throttle * moveForce : throttle * moveForce * reverseForceFactor;
+        rb.AddForce(transform.forward * force, ForceMode.Acceleration);
 
         // Grip + brake + speed cap, done in the agent's own frame.
         Vector3 v = transform.InverseTransformDirection(rb.linearVelocity);
@@ -162,6 +168,7 @@ public class DeliveryAgent : Agent
         float slow = Mathf.Clamp01(1f - brake * brakeStrength * dt);
         v.x *= slow;
         v.z *= slow;
+        v.z = Mathf.Max(v.z, -maxReverseSpeed);                // reverse speed cap
         Vector3 worldV = transform.TransformDirection(v);
         Vector3 flatV = new Vector3(worldV.x, 0f, worldV.z);
         if (flatV.magnitude > maxSpeed) flatV = flatV.normalized * maxSpeed;
