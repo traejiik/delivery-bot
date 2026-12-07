@@ -4,7 +4,9 @@ using Unity.MLAgents;
 using Unity.MLAgents.Actuators;
 using Unity.MLAgents.Sensors;
 
-// STAGE B: drive to the pickup pad, collect the package, then deliver it to the drop-off pad.
+// STAGE C: drive to the pickup pad, collect the package, then deliver it to the drop-off pad,
+// finding a way around two barriers. The RayPerceptionSensor3D component (added in the
+// Inspector, not in code) lets the agent "see" walls and barriers.
 //
 // How ML-Agents uses this class (the RL loop):
 //   OnEpisodeBegin       -> reset the world (start of an episode)
@@ -109,7 +111,8 @@ public class DeliveryAgent : Agent
             start = new Vector3(RandomCoord(), 0.5f, RandomCoord());
             tries++;
         } while ((FlatDistance(start, pickupPad.localPosition) < minSpawnDistance ||
-                  FlatDistance(start, dropoffPad.localPosition) < minSpawnDistance) && tries < 50);
+                  FlatDistance(start, dropoffPad.localPosition) < minSpawnDistance ||
+                  TouchesBarrier(start)) && tries < 50);
         transform.localPosition = start;
         transform.localRotation = Quaternion.Euler(0f, Random.Range(0f, 360f), 0f);
 
@@ -227,10 +230,10 @@ public class DeliveryAgent : Agent
         }
     }
 
-    // Hit a wall: small penalty, once per bump (not every frame like OnCollisionStay).
+    // Hit a wall or barrier: small penalty, once per bump (not every frame like OnCollisionStay).
     void OnCollisionEnter(Collision collision)
     {
-        if (collision.collider.CompareTag("Walls"))
+        if (collision.collider.CompareTag("Walls") || collision.collider.CompareTag("Barrier"))
         {
             collisions++;
             AddReward(wallPenalty);
@@ -254,6 +257,15 @@ public class DeliveryAgent : Agent
 
     // ---- helpers ----
     float RandomCoord() => Random.Range(-spawnRange, spawnRange);
+
+    // True if a spawn point (local to the arena) is within 1 unit of a barrier,
+    // so the agent never starts inside or squashed against one.
+    bool TouchesBarrier(Vector3 localPoint)
+    {
+        foreach (Collider c in Physics.OverlapSphere(arenaRoot.TransformPoint(localPoint), 1f))
+            if (c.CompareTag("Barrier")) return true;
+        return false;
+    }
 
     static float FlatDistance(Vector3 a, Vector3 b) => Vector2.Distance(new Vector2(a.x, a.z), new Vector2(b.x, b.z));
 
