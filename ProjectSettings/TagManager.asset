@@ -8,6 +8,7 @@ TagManager:
   - Agent
   - Walls
   - Dropoff
+  - Barrier
   layers:
   - Default
   - TransparentFX
